@@ -1,10 +1,11 @@
-const CACHE_NAME = "orcasan-cache-v49";
+const CACHE_NAME = "orcasan-cache-v51";
 const INDEX_URL = "./index.html";
 const APP_ASSETS = [
   "./",
   INDEX_URL,
-  "./styles.css?v=47",
-  "./app.js?v=49",
+  "./styles.css?v=48",
+  "./app.js?v=51",
+  "./revisao.js?v=1",
   "./manifest.webmanifest",
   "./icons/orcasan-icon.svg",
   "./icons/orcasan-icon-192.png",
@@ -62,7 +63,9 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") return;
+  const url = new URL(event.request.url);
+  if (event.request.method !== "GET" || url.origin !== self.location.origin ||
+      url.pathname.startsWith("/api/") || /^\/demo(?:\/|$)/.test(url.pathname)) return;
 
   if (event.request.mode === "navigate") {
     event.respondWith(

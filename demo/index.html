@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Demonstração e preços | OrçaSan</title>
+    <meta
+      name="description"
+      content="Experimente um orçamento de rede coletora, revise o BDI e veja a proposta comercial."
+    />
+    <link rel="icon" href="/icons/orcasan-icon.svg" />
+    <link rel="stylesheet" href="/demo/demo.css" />
+  </head>
+  <body>
+    <header>
+      <nav>
+        <a class="brand" href="/demo/">OrçaSan</a>
+        <div><a href="#plano">Preço</a><a href="/#conta">Entrar</a></div>
+      </nav>
+    </header>
+    <main>
+      <section class="intro">
+        <p class="overline">Licitações de saneamento</p>
+        <h1>Da planilha do edital à proposta.</h1>
+        <p>
+          Explore um orçamento de rede coletora de esgoto. Confira os serviços,
+          ajuste o BDI e veja quanto a empresa apresentaria na licitação.
+        </p>
+        <a class="primary" href="#exemplo">Explorar orçamento ↓</a>
+      </section>
+      <section id="exemplo" class="card">
+        <p class="overline">Licitação fictícia · Rede coletora</p>
+        <h2>Orçamento demonstrativo</h2>
+        <nav class="steps" aria-label="Etapas da demonstração">
+          <button data-step="0" aria-current="step">Planilha</button
+          ><button data-step="1">BDI</button
+          ><button data-step="2">Curva ABC</button
+          ><button data-step="3">Proposta</button>
+        </nav>
+        <div id="panel0">
+          <h3>Itens da aba Orçamento</h3>
+          <p>
+            O arquivo de exemplo tem duas abas: Capa e Orçamento. No aplicativo,
+            escolha a aba com os serviços e confira as colunas antes de
+            importar.
+          </p>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Serviço</th>
+                  <th>Quantidade</th>
+                  <th>Unitário</th>
+                  <th>Total</th>
+                </tr>
+              </thead>
+              <tbody id="budget"></tbody>
+            </table>
+          </div>
+          <a href="/demo/rede-coletora.xlsx" download
+            >Baixar exemplo em Excel</a
+          >
+        </div>
+        <div id="panel1" hidden>
+          <h3>Aplicar BDI</h3>
+          <p>
+            Experimente uma taxa final sobre os custos diretos. No aplicativo,
+            você também pode compor o BDI por parcelas.
+          </p>
+          <label for="rate">BDI aplicado (%)</label
+          ><input
+            id="rate"
+            type="number"
+            value="20"
+            min="0"
+            max="100"
+            step="0.1"
+          />
+          <p id="rate-error" role="status"></p>
+        </div>
+        <div id="panel2" hidden>
+          <h3>Participação dos serviços</h3>
+          <p>Veja quais serviços concentram o valor da proposta.</p>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Serviço</th>
+                  <th>Participação</th>
+                  <th>Acumulado</th>
+                  <th>Classe</th>
+                </tr>
+              </thead>
+              <tbody id="abc"></tbody>
+            </table>
+          </div>
+        </div>
+        <div id="panel3" hidden>
+          <h3>Proposta comercial</h3>
+          <p>Implantação de rede coletora de esgoto · Exemplo demonstrativo</p>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Serviço</th>
+                  <th>Quantidade</th>
+                  <th>Total com BDI</th>
+                </tr>
+              </thead>
+              <tbody id="proposal"></tbody>
+            </table>
+          </div>
+          <button id="print">Imprimir ou salvar em PDF</button>
+        </div>
+        <div class="summary" aria-live="polite">
+          <div>Custo direto<strong id="cost"></strong></div>
+          <div>BDI<strong id="markup"></strong></div>
+          <div>Proposta<strong id="total"></strong></div>
+        </div>
+        <button class="primary" id="next">Ajustar o BDI →</button>
+      </section>
+      <section id="plano" class="card">
+        <p class="overline">Plano individual</p>
+        <h2>OrçaSan Profissional</h2>
+        <p>
+          Um acesso para organizar licitações, importar planilhas, compor BDI,
+          analisar a curva ABC e gerar propostas.
+        </p>
+        <form id="checkout">
+          <fieldset>
+            <legend>Escolha a periodicidade</legend>
+            <label
+              ><input type="radio" name="cycle" value="mensal" checked /> R$
+              39,90 por mês</label
+            ><label
+              ><input type="radio" name="cycle" value="anual" /> R$ 399,00 por
+              ano</label
+            >
+          </fieldset>
+          <div id="purchase" hidden>
+            <label for="email">E-mail que receberá o acesso</label
+            ><input id="email" type="email" required autocomplete="email" />
+            <p>
+              Assinatura recorrente pelo Mercado Pago. Após o primeiro pagamento
+              aprovado, enviaremos o acesso para este e-mail.
+            </p>
+            <button class="primary">Continuar no Mercado Pago</button>
+          </div>
+          <p id="checkout-status" role="status">Contratação em preparação.</p>
+        </form>
+      </section>
+      <section class="card" id="ajuda">
+        <h2>Como podemos ajudar?</h2>
+        <label for="question">Pergunte sobre o OrçaSan</label
+        ><input
+          id="question"
+          type="search"
+          placeholder="Por exemplo: posso importar meu Excel?"
+        />
+        <div id="answers" aria-live="polite"></div>
+      </section>
+    </main>
+    <footer>OrçaSan · Orçamentos de saneamento</footer>
+    <script src="/events.js" defer></script>
+    <script src="/demo/demo.js" defer></script>
+  </body>
+</html>
