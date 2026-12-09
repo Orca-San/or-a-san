@@ -3,8 +3,8 @@ const LEGACY_STORAGE_KEY = "orcasan.current-budget.v1";
 const CLOUD_CONFIG_KEY = "orcasan.cloud-config.v1";
 const CLOUD_SESSION_KEY = "orcasan.cloud-session.v1";
 const ADMIN_MODE_KEY = "orcasan.admin-mode.v1";
-const DEFAULT_CLOUD_API_URL = "https://dtfvrjlmncrijniqskhv.supabase.co/rest/v1/";
-const DEFAULT_CLOUD_PUBLISHABLE_KEY = "sb_publishable_qr_f9x2Os79RHQG0XhX_4Q_1uh14LGe";
+const DEFAULT_CLOUD_API_URL = window.orcasanConfig?.url || "https://dtfvrjlmncrijniqskhv.supabase.co/rest/v1/";
+const DEFAULT_CLOUD_PUBLISHABLE_KEY = window.orcasanConfig?.key || "sb_publishable_qr_f9x2Os79RHQG0XhX_4Q_1uh14LGe";
 const PUBLIC_APP_URL = "https://orcasan.vercel.app/";
 const DEFAULT_BID_STATUS = "Identificada";
 const BID_STATUSES = [
@@ -350,16 +350,22 @@ const defaultState = {
   activeBudgetId: "budget-01",
   budgets: [demoBudget()],
   compositions: defaultCompositions(),
+  evidence: [],
 };
 
 let encodingRepairSuggested = false;
-let state = loadState();
+let state;
 let saveTimer;
 let cloudAutoSyncTimer;
 let isCloudSyncing = false;
 let bidStatusFilter = "Todas";
 let deferredInstallPrompt = null;
 let pendingBudgetImportItems = [];
+let importVersion = 0;
+let importPurpose = "offer";
+let currentWorkbook = null;
+const sheetField = document.querySelector("#import-sheet-field");
+const sheetSelect = document.querySelector("#import-sheet");
 let pendingBudgetImportRows = [];
 let pendingBudgetImportColumns = {};
 let pendingTechnicalQualificationSuggestion = null;
@@ -689,6 +695,7 @@ function normalizeLoadedStateText() {
 function normalizeItem(item, index) {
   return {
     id: item.id || `item-${String(index + 1).padStart(2, "0")}`,
+    ...(item.composition ? { composition: normalizeComposition(item.composition, 0) } : {}),
     stage: cleanText(item.stage),
     code: cleanText(item.code),
     description: cleanText(item.description),
@@ -745,6 +752,7 @@ function normalizeComposition(composition, index) {
     unit: cleanText(composition.unit, "un") || "un",
     cost: 0,
     note: cleanText(composition.note),
+    provenance: sourceFields(composition.provenance),
     inputs,
   };
 
@@ -818,6 +826,8 @@ function normalizeBudget(rawBudget, index) {
     bid,
     bdi: normalizeBdi(source.bdi),
     items: normalizedItems,
+    review: emptyReview(source.review),
+    syncedReviewStamp: source.syncedReviewStamp || "",
   };
 }
 
@@ -854,6 +864,8 @@ function normalizeState(savedState) {
     activeBudgetId,
     budgets,
     compositions: compositions.map(normalizeComposition),
+    evidence: Array.isArray(source.evidence) ? source.evidence : [],
+    organizationId: source.organizationId || "",
   };
 }
 
@@ -862,7 +874,7 @@ function loadState() {
     const saved = window.localStorage.getItem(STORAGE_KEY) || window.localStorage.getItem(LEGACY_STORAGE_KEY);
     return normalizeState(saved ? JSON.parse(saved) : defaultState);
   } catch {
-    return clone(defaultState);
+    return {...clone(defaultState),evidence:[]};
   }
 }
 
@@ -887,8 +899,10 @@ function comparableWorkspaceSlice(workspace) {
       bid: budget.bid,
       bdi: budget.bdi,
       items: budget.items,
+      review: budget.review,
     })),
     compositions: workspace?.compositions || [],
+    evidence: workspace?.evidence || [],
   };
 }
 
@@ -1301,7 +1315,7 @@ const AUTH_MODE_COPY = {
   reset: {
     title: "Nova senha",
     hint: "",
-    status: "Digite a nova senha recebida pelo fluxo de recuperação.",
+    status: "Escolha uma senha com pelo menos 6 caracteres.",
     panel: "",
   },
 };
@@ -1352,7 +1366,7 @@ function setAuthMode(mode) {
   if (updatePasswordCloudButton) updatePasswordCloudButton.hidden = !isReset;
 
   document.querySelectorAll("[data-auth-entry-link]").forEach((link) => {
-    link.hidden = authMode !== "signin";
+    link.hidden = authMode !== "signin" || (link.dataset.authMode === "signup" && window.orcasanConfig?.byInvitation);
   });
 
   document.querySelectorAll("[data-auth-return]").forEach((link) => {
@@ -1373,7 +1387,7 @@ function loadCloudSession() {
 function hasAuthenticatedSession() {
   const session = loadCloudSession();
   if (!session?.access_token) return false;
-  if (session.authType === "recovery") return false;
+  if (["invite", "recovery"].includes(session.authType)) return false;
   if (session.expiresAt && session.expiresAt <= Date.now()) return false;
   return true;
 }
@@ -1427,9 +1441,9 @@ function captureAuthRedirectSession() {
   const session = sessionFromUrlHash();
   if (!session) return null;
 
-  setAuthStatus("E-mail confirmado. Finalizando sessão...", "success");
-  showToast("E-mail confirmado.");
-  if (session.authType === "recovery") setAuthMode("reset");
+  setAuthStatus("Link recebido. Finalizando acesso...", "success");
+  showToast("Link de acesso recebido.");
+  if (["invite", "recovery"].includes(session.authType)) setAuthMode("reset");
   else setAuthMode("signin");
   return ensureFreshCloudSession();
 }
@@ -1453,7 +1467,7 @@ function renderAuthState() {
   if (authBackApp) authBackApp.hidden = !hasSession;
 
   if (authMode === "reset") {
-    setAuthStatus("Digite a nova senha recebida pelo fluxo de recuperação.", "success");
+    setAuthStatus("Escolha uma senha com pelo menos 6 caracteres.", "success");
     if (signOutCloudButton) signOutCloudButton.disabled = !hasSession;
     return;
   }
@@ -1856,7 +1870,9 @@ async function ensureCloudMembership(organizationId, userId) {
 }
 
 async function cloudWorkspaceSummary() {
-  const cloudBids = await supabaseRequest("bids?select=*&order=updated_at.desc,created_at.desc", {
+  const org = loadCloudConfig().organizationId;
+  const scope = org ? "organization_id=eq."+encodeURIComponent(org)+"&" : "";
+  const cloudBids = await supabaseRequest(`bids?${scope}select=*&order=updated_at.desc,created_at.desc`, {
     prefer: "",
   });
   const bids = dedupeCloudBids(cloudBids);
@@ -2052,6 +2068,7 @@ async function updateCloudPassword() {
       },
     });
 
+    clearCloudSession();
     setAuthMode("signin");
     setAuthStatus("Senha atualizada. Você já pode entrar.", "success");
     showToast("Senha atualizada.");
@@ -2253,6 +2270,8 @@ function cloudBidPayload(budget, organizationId) {
     budget_due_date: cloudDateValue(bid.budgetDueDate),
     budget_progress: clampBudgetProgress(bid.budgetProgress),
     budget_progress_manual: parseBoolean(bid.budgetProgressManual),
+    ...(budget.review?.stamp !== (budget.syncedReviewStamp || "") && budget.review?.stamp
+      ? {review_data: budget.review, review_stamp: budget.review.stamp} : {}),
     updated_at: new Date().toISOString(),
   };
 }
@@ -2286,6 +2305,7 @@ function cloudBudgetItemsPayload(bidId, items) {
     unit: cleanText(item.unit || "un"),
     quantity: parseNumber(item.quantity),
     unit_price: parseNumber(item.unitPrice),
+    composition_snapshot: item.composition || null,
   }));
 }
 
@@ -2316,38 +2336,25 @@ async function replaceCloudBdiSettings(bidId, bdi) {
 }
 
 async function replaceCloudBudgetItems(bidId, items) {
-  await supabaseRequest(`budget_items?bid_id=eq.${encodeURIComponent(bidId)}`, {
-    method: "DELETE",
-    prefer: "return=minimal",
-  });
-
-  const payload = cloudBudgetItemsPayload(bidId, items);
-  if (!payload.length) return [];
-
-  return supabaseRequest("budget_items", {
-    method: "POST",
-    body: payload,
-    prefer: "return=representation",
+  return supabaseRequest("rpc/orcasan_replace_items", {
+    method: "POST", body: {p_bid:bidId,p_rows:cloudBudgetItemsPayload(bidId,items)},
   });
 }
 
 async function saveBudgetToCloud(budget, organization = null) {
   const workspace = organization || (await ensureCloudOrganization());
   const payload = cloudBidPayload(budget, workspace.id);
+  // Check the deployed schema before any legacy delete/insert synchronization.
+  await supabaseRequest("bids?select=review_stamp&limit=0", {prefer:""});
   let cloudBid = null;
 
   if (budget.cloudBidId) {
-    try {
-      const updatedRows = await supabaseRequest(`bids?id=eq.${encodeURIComponent(budget.cloudBidId)}`, {
-        method: "PATCH",
-        body: payload,
-        prefer: "return=representation",
-      });
-      cloudBid = Array.isArray(updatedRows) ? updatedRows[0] : updatedRows;
-    } catch (error) {
-      console.warn("Nao foi possivel atualizar a licitacao na nuvem. Um novo registro sera criado.", error);
-      budget.cloudBidId = "";
-    }
+    const match = payload.review_stamp ? "&review_stamp=eq." + encodeURIComponent(budget.syncedReviewStamp || "") : "";
+    const updated = await supabaseRequest(`bids?id=eq.${encodeURIComponent(budget.cloudBidId)}${match}`, {
+      method: "PATCH", body: payload, prefer: "return=representation",
+    });
+    cloudBid = Array.isArray(updated) ? updated[0] : updated;
+    if (!cloudBid) throw new Error("A revisão mudou em outro dispositivo ou a licitação foi removida. Faça backup local antes de recarregar.");
   }
 
   if (!cloudBid?.id) {
@@ -2362,6 +2369,11 @@ async function saveBudgetToCloud(budget, organization = null) {
   if (!cloudBid?.id) throw new Error("Licitação não retornou ID no Supabase.");
 
   budget.cloudBidId = cloudBid.id;
+  const liveBudget = state.budgets.find(entry => entry.id === budget.id);
+  if (liveBudget) {
+    liveBudget.cloudBidId = cloudBid.id;
+    if (payload.review_stamp) liveBudget.syncedReviewStamp = payload.review_stamp;
+  }
   await replaceCloudBdiSettings(cloudBid.id, budget.bdi);
   await replaceCloudBudgetItems(cloudBid.id, budget.items);
 
@@ -2378,6 +2390,7 @@ function cloudCompositionPayload(organizationId, composition, index = 0) {
     unit: cleanText(normalized.unit || "un"),
     unit_cost: calculateCompositionCost(normalized),
     note: cleanTextOrNull(normalized.note),
+    provenance: normalized.provenance,
   };
 }
 
@@ -2393,37 +2406,12 @@ function cloudCompositionInputsPayload(compositionId, inputs = []) {
 }
 
 async function replaceCloudCompositions(organizationId) {
-  await supabaseRequest(`compositions?organization_id=eq.${encodeURIComponent(organizationId)}`, {
-    method: "DELETE",
-    prefer: "return=minimal",
+  const rows = state.compositions.map((c,i) => ({
+    ...cloudCompositionPayload(organizationId,c,i), inputs:cloudCompositionInputsPayload(null,c.inputs),
+  }));
+  return supabaseRequest("rpc/orcasan_replace_library", {
+    method:"POST", body:{p_org:organizationId,p_rows:rows,p_evidence:state.evidence},
   });
-
-  const createdCompositions = [];
-
-  for (const [index, composition] of state.compositions.entries()) {
-    const normalized = normalizeComposition(cleanTextDeep(composition), index);
-    const createdRows = await supabaseRequest("compositions", {
-      method: "POST",
-      body: cloudCompositionPayload(organizationId, normalized, index),
-      prefer: "return=representation",
-    });
-    const createdComposition = Array.isArray(createdRows) ? createdRows[0] : createdRows;
-
-    if (!createdComposition?.id) continue;
-
-    const inputPayload = cloudCompositionInputsPayload(createdComposition.id, normalized.inputs);
-    if (inputPayload.length) {
-      await supabaseRequest("composition_inputs", {
-        method: "POST",
-        body: inputPayload,
-        prefer: "return=minimal",
-      });
-    }
-
-    createdCompositions.push(createdComposition);
-  }
-
-  return createdCompositions;
 }
 
 async function cloudBidLookupForOrganization(organizationId) {
@@ -2455,6 +2443,7 @@ function attachExistingCloudBidIds(budgets, lookup) {
 
 async function persistActiveBudgetToCloud() {
   const organization = await ensureCloudOrganization();
+  state.organizationId = organization.id;
   await saveBudgetToCloud(getActiveBudget(), organization);
   saveState(false, { syncCloud: false });
 }
@@ -2493,6 +2482,7 @@ async function syncActiveBudgetToCloud(options = {}) {
 
 async function persistAllDataToCloud() {
   const organization = await ensureCloudOrganization();
+  state.organizationId = organization.id;
   clearDuplicateCloudBidIds();
   attachExistingCloudBidIds(state.budgets, await cloudBidLookupForOrganization(organization.id));
 
@@ -2595,6 +2585,7 @@ function mapCloudItem(row, index) {
       unit: row.unit || "un",
       quantity: Number(row.quantity) || 0,
       unitPrice: Number(row.unit_price) || 0,
+      composition: row.composition_snapshot || null,
     },
     index,
   );
@@ -2605,6 +2596,8 @@ function mapCloudBid(row, organization, bdiRow, itemRows, index) {
     {
       id: `cloud-budget-${row.id}`,
       cloudBidId: row.id,
+      review: row.review_data,
+      syncedReviewStamp: row.review_stamp || "",
       createdAt: row.created_at || new Date().toISOString(),
       bid: {
         company: organization.legal_name || organization.name || defaultBid().company,
@@ -2652,6 +2645,7 @@ function mapCloudComposition(row, index, inputRows = []) {
       unit: row.unit || "un",
       cost: Number(row.unit_cost) || 0,
       note: row.note || "",
+      provenance: row.provenance || {},
       inputs: (inputRows || []).map((inputRow, inputIndex) => ({
         id: `cloud-composition-input-${inputRow.id || inputIndex}`,
         type: inputRow.input_type || "material",
@@ -2681,7 +2675,9 @@ async function persistCloudDataToLocal() {
   const organizations = await supabaseRequest("organizations?select=*&order=created_at.desc", {
     prefer: "",
   });
-  const organizationList = Array.isArray(organizations) ? organizations : [];
+  const available = Array.isArray(organizations) ? organizations : [];
+  const chosen = available.find(x => x.id === loadCloudConfig().organizationId) || available[0];
+  const organizationList = chosen ? [chosen] : [];
 
   if (!organizationList.length) throw new Error("Nenhum workspace encontrado na nuvem.");
 
@@ -2692,7 +2688,7 @@ async function persistCloudDataToLocal() {
   });
 
   const organizationsById = new Map(organizationList.map((organization) => [organization.id, organization]));
-  const cloudBids = await supabaseRequest("bids?select=*&order=updated_at.desc,created_at.desc", {
+  const cloudBids = await supabaseRequest(`bids?organization_id=eq.${encodeURIComponent(chosen.id)}&select=*&order=updated_at.desc,created_at.desc`, {
     prefer: "",
   });
   const budgets = [];
@@ -2732,10 +2728,23 @@ async function persistCloudDataToLocal() {
     mappedCompositions.push(mapCloudComposition(composition, index, inputRows || []));
   }
 
+  const evidence = new Map((chosen.evidence_library || []).map(e => [e.id,e]));
+  if (state.organizationId === chosen.id) {
+    for (const entry of state.evidence) if (!evidence.has(entry.id)) evidence.set(entry.id,entry);
+    for (const remote of budgets) {
+      const local = state.budgets.find(b => b.cloudBidId === remote.cloudBidId);
+      if (local?.review?.stamp && local.review.stamp !== local.syncedReviewStamp && local.review.stamp !== remote.syncedReviewStamp) {
+        if (local.syncedReviewStamp !== remote.syncedReviewStamp) throw new Error("Há revisões diferentes neste dispositivo e na nuvem. Faça backup desta versão antes de conciliar.");
+        remote.review = local.review;
+      }
+    }
+  }
   state = normalizeState({
+    organizationId: chosen.id,
     activeBudgetId: budgets[0]?.id,
     budgets: budgets.length ? budgets : [demoBudget()],
     compositions: mappedCompositions,
+    evidence: [...evidence.values()],
   });
 
   hydrateForm();
@@ -2919,9 +2928,9 @@ function classifyItems(itemsWithTotals) {
     });
 }
 
-function calculateBudget(budget = getActiveBudget()) {
+function calculateBudget(budget = getActiveBudget(), discount = 0) {
   const bdiPercent = getBdiPercent(budget);
-  const bdiFactor = 1 + bdiPercent / 100;
+  const bdiFactor = (1 + bdiPercent / 100) * (1 - discount / 100);
 
   const itemsWithTotals = budget.items.map((item) => {
     const quantity = parseNumber(item.quantity);
@@ -3809,6 +3818,7 @@ function renderCompositionInputs(composition) {
 function renderCompositions() {
   compositionList.innerHTML = state.compositions
     .map((composition) => {
+      composition.provenance ||= sourceFields();
       composition.cost = calculateCompositionCost(composition);
 
       return `
@@ -3817,6 +3827,13 @@ function renderCompositions() {
             <div class="composition-fields">
               <input class="table-input code-input" data-composition-field="code" value="${escapeHtml(composition.code)}" aria-label="Código da composição" />
               <input class="table-input composition-title-input" data-composition-field="title" value="${escapeHtml(composition.title)}" aria-label="Título da composição" />
+              <div class="review-fields">
+                <label>Tipo de origem<select data-source-field="kind">${["","Empresa","Contratante","Base oficial"].map(kind=>`<option value="${kind}" ${composition.provenance.kind===kind?"selected":""}>${kind||"Não informada"}</option>`).join("")}</select></label>
+                <label>Fonte / tabela<input data-source-field="source" value="${escapeHtml(composition.provenance.source)}" placeholder="Nome da fonte"></label>
+                <label>Competência<input type="month" data-source-field="month" value="${escapeHtml(composition.provenance.month)}"></label>
+                <label>DN (mm)<input data-source-field="dn" value="${escapeHtml(composition.provenance.dn)}"></label>
+                <label>Profundidade / faixa<input data-source-field="depth" value="${escapeHtml(composition.provenance.depth)}"></label>
+              </div>
               <textarea class="composition-note-input" data-composition-field="note" aria-label="Observação da composição">${escapeHtml(composition.note)}</textarea>
             </div>
             <div class="composition-price">
@@ -3824,6 +3841,7 @@ function renderCompositions() {
               <span>Custo calculado</span>
               <strong data-composition-cost>${toCurrency(composition.cost)}</strong>
               <button class="ghost-button compact" data-add-composition-input="${escapeHtml(composition.id)}" type="button">Adicionar insumo</button>
+              <button class="ghost-button compact" data-price-item="${escapeHtml(composition.id)}" type="button">Precificar item existente</button>
               <button class="ghost-button compact" data-apply-composition="${escapeHtml(composition.id)}" type="button">Aplicar</button>
               <button class="icon-button danger-button" data-remove-composition="${escapeHtml(composition.id)}" type="button" title="Remover composição">×</button>
             </div>
@@ -3833,6 +3851,7 @@ function renderCompositions() {
       `;
     })
     .join("");
+  filterLibrary();
 }
 
 function refreshCompositionTotals(compositionId) {
@@ -3921,10 +3940,11 @@ function render() {
   renderAlerts(budgetSummary);
   renderCompositions();
   renderReports(budgetSummary);
+  renderReview();
 }
 
 function isWorkspacePage(page) {
-  return ["licitacao", "orcamento", "bdi", "analise", "relatorios", "composicoes"].includes(page);
+  return ["licitacao", "orcamento", "bdi", "analise", "relatorios", "composicoes", "revisao"].includes(page);
 }
 
 function setActiveNav(hash) {
@@ -3994,6 +4014,7 @@ function showPage(hash = "#dashboard", updateHash = true) {
   });
 
   if (workspaceNav) workspaceNav.hidden = !isWorkspacePage(finalPage);
+  if (finalPage === "revisao") renderReview();
   setActiveNav(finalHash);
 
   if (updateHash && window.location.hash !== finalHash) {
@@ -4161,6 +4182,7 @@ function applyComposition(id) {
     unit: composition.unit,
     quantity: 1,
     unitPrice: calculatedCost,
+    composition: clone(composition),
   });
 
   render();
@@ -4397,6 +4419,8 @@ function duplicateBudget(id) {
   const copy = clone(source);
   copy.id = createId();
   copy.cloudBidId = "";
+  copy.syncedReviewStamp = "";
+  copy.review = {...emptyReview(copy.review),versions:[],stamp:createId()};
   copy.createdAt = new Date().toISOString();
   copy.bid.title = `${source.bid.title || "Licitação"} - cópia`;
   copy.bid.editalNumber = `${source.bid.editalNumber || "Edital"} - cópia`;
@@ -4736,13 +4760,13 @@ function proposalRows(rows) {
   return rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr>`).join("");
 }
 
-function buildProposalDocument() {
-  const budget = normalizeBudget(getActiveBudget(), 0);
-  const budgetSummary = calculateBudget(budget);
+function buildProposalDocument(source = getActiveBudget(), discount = 0, issuedAt = new Date()) {
+  const budget = normalizeBudget(source, 0);
+  const budgetSummary = calculateBudget(budget, discount);
   const bdiBreakdown = getBdiBreakdown(budget);
   const classificationById = new Map(budgetSummary.classifiedItems.map((item) => [item.id, item]));
   const topAbc = budgetSummary.classifiedItems.slice(0, 5);
-  const generatedAt = new Date().toLocaleDateString("pt-BR");
+  const generatedAt = new Date(issuedAt).toLocaleDateString("pt-BR");
   const proposalItems = budget.items.map((item) => {
     const calculated = classificationById.get(item.id);
     return [
@@ -4751,7 +4775,7 @@ function buildProposalDocument() {
       item.description,
       item.unit,
       percentFormatter.format(calculated.quantity),
-      toCurrency(calculated.unitPrice),
+      toCurrency(calculated.unitPriceWithBdi),
       toCurrency(calculated.totalWithBdi),
     ];
   });
@@ -4825,6 +4849,7 @@ function buildProposalDocument() {
         <div class="proposal-metrics">
           <div><span>Valor sem BDI</span><strong>${toCurrency(budgetSummary.totalBase)}</strong></div>
           <div><span>BDI aplicado</span><strong>${toPercent(budgetSummary.bdiPercent)}</strong></div>
+          <div><span>Desconto comercial</span><strong>${toPercent(discount)}</strong></div>
           <div><span>Valor global proposto</span><strong>${toCurrency(budgetSummary.totalWithBdi)}</strong></div>
         </div>
       </section>
@@ -4860,7 +4885,7 @@ function buildProposalDocument() {
         <table>
           <thead>
             <tr>
-              <th>Grupo</th><th>Item</th><th>Descrição</th><th>Un.</th><th>Qtd.</th><th>Preço unit.</th><th>Total c/ BDI</th>
+              <th>Grupo</th><th>Item</th><th>Descrição</th><th>Un.</th><th>Qtd.</th><th>Preço unit. ofertado c/ BDI</th><th>Total ofertado</th>
             </tr>
           </thead>
           <tbody>
@@ -4900,7 +4925,16 @@ function buildProposalDocument() {
 }
 
 function generateProfessionalProposal() {
-  proposalPrint.innerHTML = buildProposalDocument();
+  if (!acceptProposalWarnings(getActiveBudget())) return;
+  if (hasAuthenticatedSession()) window.orcasanTrack?.("proposta");
+  const field = document.getElementById("scenario-discount");
+  const onReview = !document.querySelector('[data-page="revisao"]').hidden;
+  if (onReview && (!field.validity.valid || field.value === "")) return showToast("Informe um desconto entre 0 e 100%.");
+  printProposalHtml(buildProposalDocument(getActiveBudget(), onReview ? field.valueAsNumber : 0));
+}
+
+function printProposalHtml(html) {
+  proposalPrint.innerHTML = html;
   proposalPrint.hidden = false;
   document.body.classList.add("printing-proposal");
   window.print();
@@ -5344,30 +5378,31 @@ function rowsFromWorksheetXml(xmlText, sharedStrings) {
   });
 }
 
-function firstWorksheetPath(zipReader) {
-  return zipReader.names
-    .filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name))
-    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))[0];
-}
-
-async function parseXlsxTable(file) {
-  const zipReader = await createZipReader(await file.arrayBuffer());
-  const sheetPath = firstWorksheetPath(zipReader);
-
-  if (!sheetPath) throw new Error("Não foi possível encontrar uma aba de planilha no Excel.");
-
-  const [sheetXml, sharedStringsXml] = await Promise.all([
-    zipReader.readText(sheetPath),
-    zipReader.readText("xl/sharedStrings.xml"),
+async function openWorkbook(file) {
+  const zip = await createZipReader(await file.arrayBuffer());
+  const [manifest, links, strings] = await Promise.all([
+    zip.readText("xl/workbook.xml"), zip.readText("xl/_rels/workbook.xml.rels"),
+    zip.readText("xl/sharedStrings.xml"),
   ]);
-
-  return rowsFromWorksheetXml(sheetXml, parseSharedStrings(sharedStringsXml));
+  const paths = new Map();
+  for (const rel of parseXml(links).getElementsByTagNameNS("*", "Relationship")) {
+    if (!rel.getAttribute("Type")?.endsWith("/worksheet") || rel.getAttribute("TargetMode") === "External") continue;
+    const path = new URL(rel.getAttribute("Target"), "https://xlsx.invalid/xl/").pathname.slice(1);
+    if (zip.names.includes(path)) paths.set(rel.getAttribute("Id"), path);
+  }
+  let sheets = [...parseXml(manifest).getElementsByTagNameNS("*", "sheet")].map(sheet => ({
+    name: sheet.getAttribute("name"), path: paths.get(sheet.getAttribute("r:id")),
+  })).filter(sheet => sheet.path);
+  if (!sheets.length) {
+    sheets = zip.names.filter(name => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name))
+      .sort((a,b) => a.localeCompare(b, undefined, {numeric:true}))
+      .map((path, i) => ({name: "Aba " + (i + 1), path}));
+  }
+  if (!sheets.length) throw new Error("Nenhuma aba de orçamento encontrada.");
+  return {file, zip, sheets, strings: parseSharedStrings(strings)};
 }
 
-async function readBudgetImportData(file) {
-  const fileName = String(file?.name || "").toLowerCase();
-  const isExcel = fileName.endsWith(".xlsx") || file?.type === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-  const rows = isExcel ? await parseXlsxTable(file) : parseCsvTable(await readCsvFileText(file));
+function prepareBudgetRows(rows) {
   const cleanRows = cleanSpreadsheetRows(rows);
 
   if (cleanRows.length < 2) {
@@ -5381,13 +5416,6 @@ async function readBudgetImportData(file) {
     detection,
     skippedRows: headerIndex,
   };
-}
-
-async function readBudgetImportItems(file) {
-  const data = await readBudgetImportData(file);
-  const items = itemsFromCleanRows(data.rows, data.detection.columns);
-  if (!items.length) throw new Error("Nenhum item válido foi encontrado. Linhas sem descrição foram ignoradas.");
-  return items;
 }
 
 function setImportMessage(message = "", kind = "error") {
@@ -5550,6 +5578,14 @@ function applyBudgetImportMapping({ manual = false, notice = "" } = {}) {
 }
 
 function resetImportPreview() {
+  importVersion++;
+  currentWorkbook = null;
+  sheetField.hidden = true;
+  sheetSelect.replaceChildren();
+  clearImportData();
+}
+
+function clearImportData() {
   pendingBudgetImportItems = [];
   pendingBudgetImportRows = [];
   pendingBudgetImportColumns = {};
@@ -5563,7 +5599,15 @@ function resetImportPreview() {
   setImportMessage("");
 }
 
-function openBudgetImportModal() {
+function openBudgetImportModal(purpose = "offer") {
+  importPurpose = purpose === "reference" ? "reference" : "offer";
+  const reference = importPurpose === "reference";
+  document.getElementById("reference-basis-field").hidden = !reference;
+  document.getElementById("start-reference-field").hidden = !reference || activeItems().length > 0;
+  document.getElementById("start-reference").checked = false;
+  document.getElementById("reference-basis").value = "without";
+  document.getElementById("budget-import-title").textContent = reference ? "Importar referência do edital" : "Importar itens do orçamento";
+  confirmBudgetImportButton.textContent = reference ? "Salvar referência" : "Confirmar importação";
   resetImportPreview();
   if (budgetImportModal) budgetImportModal.hidden = false;
 }
@@ -5607,14 +5651,30 @@ function renderBudgetImportPreview(items, fileName, options = {}) {
   setImportMessage(options.message || previewLimitMessage, "success");
 }
 
-async function previewBudgetImportFile(file) {
+async function previewBudgetImportFile(file, sheetPath = null) {
   if (!file) return;
-
+  if (!sheetPath) resetImportPreview();
+  clearImportData();
+  const version = ++importVersion;
+  budgetImportFileName.textContent = file.name;
   setImportMessage("Lendo planilha...", "success");
-  if (confirmBudgetImportButton) confirmBudgetImportButton.disabled = true;
-
   try {
-    const data = await readBudgetImportData(file);
+    let rows;
+    if (/\.xlsx$/i.test(file.name) || file.type === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") {
+      const book = sheetPath ? currentWorkbook : await openWorkbook(file);
+      if (version !== importVersion) return;
+      if (!sheetPath) {
+        currentWorkbook = book;
+        sheetSelect.replaceChildren(...book.sheets.map(sheet => new Option(sheet.name, sheet.path)));
+        sheetField.hidden = book.sheets.length < 2;
+      }
+      const xml = await book.zip.readText(sheetSelect.value);
+      rows = rowsFromWorksheetXml(xml, book.strings);
+    } else {
+      rows = parseCsvTable(await readCsvFileText(file));
+    }
+    if (version !== importVersion) return;
+    const data = prepareBudgetRows(rows);
     pendingBudgetImportRows = data.rows;
     pendingBudgetImportColumns = { ...data.detection.columns };
 
@@ -5636,17 +5696,19 @@ async function previewBudgetImportFile(file) {
 
     applyBudgetImportMapping({ notice });
   } catch (error) {
-    resetImportPreview();
+    if (version !== importVersion) return;
+    clearImportData();
     if (budgetImportFileName) budgetImportFileName.textContent = file.name;
     setImportMessage(error?.message || "Não foi possível importar este arquivo.");
     showToast("Não foi possível importar a planilha.");
   } finally {
-    if (csvFileInput) csvFileInput.value = "";
+    if (version === importVersion && csvFileInput) csvFileInput.value = "";
   }
 }
 
 async function confirmBudgetImport() {
   if (!pendingBudgetImportItems.length) return;
+  if (importPurpose === "reference") return storeReference();
 
   const currentItems = activeItems();
   const importedItems = pendingBudgetImportItems.map((item, index) =>
@@ -5915,6 +5977,11 @@ compositionList.addEventListener("input", (event) => {
   const row = target.closest("[data-composition-id]");
   if (!row) return;
 
+  if (target.matches("[data-source-field]")) {
+    const composition = state.compositions.find(c => c.id === row.dataset.compositionId);
+    composition.provenance[target.dataset.sourceField] = target.value;
+    scheduleSave();return;
+  }
   if (target.matches("[data-composition-input-field]")) {
     const inputRow = target.closest("[data-composition-input-id]");
     if (!inputRow) return;
@@ -5963,6 +6030,8 @@ compositionList.addEventListener("change", (event) => {
 });
 
 compositionList.addEventListener("click", (event) => {
+  const price = event.target.closest("[data-price-item]");
+  if(price) return selectPriceItem(price.dataset.priceItem);
   const applyButton = event.target.closest("[data-apply-composition]");
   const removeButton = event.target.closest("[data-remove-composition]");
   const addInputButton = event.target.closest("[data-add-composition-input]");
@@ -5996,6 +6065,9 @@ confirmBudgetImportButton?.addEventListener("click", confirmBudgetImport);
 budgetImportMappingBody?.addEventListener("change", () => applyBudgetImportMapping({ manual: true }));
 budgetImportModal?.addEventListener("click", (event) => {
   if (event.target === budgetImportModal) closeBudgetImportModal();
+});
+sheetSelect.addEventListener("change", () => {
+  if (currentWorkbook) previewBudgetImportFile(currentWorkbook.file, sheetSelect.value);
 });
 csvFileInput.addEventListener("change", (event) => importCsvFile(event.target.files[0]));
 saveButton.addEventListener("click", () => saveState(true));
@@ -6069,6 +6141,8 @@ async function bootstrapCloudWorkspace() {
   }
 }
 
+state = loadState();
+bindReview();
 setAuthMode("signin");
 renderCloudConfig();
 captureAuthRedirectSession();

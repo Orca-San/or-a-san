@@ -12,7 +12,7 @@
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="icon" href="icons/orcasan-icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="icons/orcasan-icon-192.png" />
-    <link rel="stylesheet" href="styles.css?v=47" />
+    <link rel="stylesheet" href="styles.css?v=48" />
   </head>
   <body>
     <section class="auth-screen" id="auth-screen" hidden>
@@ -75,6 +75,7 @@
 
         <p class="auth-trust">Seus dados são protegidos e armazenados com segurança.</p>
 
+        <p><a class="auth-link" href="/demo/">Ver demonstração e preços</a></p>
         <div class="auth-links" aria-label="Ações de conta">
           <button class="auth-link" data-auth-mode="signup" data-auth-entry-link type="button">Criar conta</button>
           <button class="auth-link" data-auth-mode="recover" data-auth-entry-link type="button">Esqueci minha senha</button>
@@ -138,6 +139,7 @@
           <a href="#orcamento" data-workspace-link>Orçamento</a>
           <a href="#bdi" data-workspace-link>BDI</a>
           <a href="#analise" data-workspace-link>Análise</a>
+          <a href="#revisao" data-workspace-link>Revisão da proposta</a>
           <a href="#relatorios" data-workspace-link>Relatórios</a>
           <a href="#composicoes" data-workspace-link>Composições</a>
         </nav>
@@ -845,11 +847,49 @@
               </div>
               <button class="ghost-button compact" id="add-composition" type="button">Nova composição</button>
             </div>
+            <div class="review-fields"><label>Modelo de serviço<select id="service-template">
+              <option>Assentamento de tubulação</option><option>Escavação de vala</option><option>Recomposição de pavimento</option>
+            </select></label><button class="ghost-button" type="button" id="create-service">Criar a partir do modelo</button></div>
+            <label>Pesquisar serviço, DN, profundidade ou fonte<input type="search" id="library-search" placeholder="Ex.: DN 200"></label>
             <div class="composition-list" id="composition-list"></div>
           </article>
 
         </section>
 
+        <section class="page-section review-page" data-page="revisao" hidden>
+          <article class="panel">
+            <div class="panel-header"><h2>Conferência do edital</h2><button class="primary-button" id="import-reference" type="button">Importar referência</button></div>
+            <p id="reference-status"></p><label class="review-check"><input type="checkbox" id="review-only-issues"> Mostrar apenas pendências</label>
+            <div id="reference-rows"></div>
+            <div class="review-actions" id="review-pages" hidden><button id="review-prev" class="ghost-button">Anterior</button><span id="review-page-number"></span><button id="review-next" class="ghost-button">Próxima</button></div>
+          </article>
+          <article class="panel">
+            <div class="panel-header"><h2>Qualificação e acervo</h2><button class="ghost-button" type="button" id="add-requirement">Adicionar exigência</button></div>
+            <p>Informe a página ou o item do edital e vincule os atestados aceitos para o serviço. Confira no edital se o somatório é permitido.</p>
+            <div id="qualification-rows"></div>
+            <details><summary>Acervo da empresa</summary>
+              <div id="evidence-rows"></div>
+              <form id="evidence-form" class="review-fields">
+                <label>Atestado ou CAT<input required name="document" placeholder="Documento e emitente"></label>
+                <label>Serviço comprovado<input required name="service" placeholder="Rede coletora DN 200"></label>
+                <label>Quantidade comprovada<input required type="number" name="quantity" min="0.000001" step="any"></label>
+                <label>Unidade<input required name="unit" placeholder="m"></label>
+                <button class="ghost-button">Cadastrar no acervo</button>
+              </form>
+            </details>
+          </article>
+          <article class="panel">
+            <h2>Simulação e propostas enviadas</h2>
+            <p>Compare descontos sobre o preço final com BDI. A última coluna mostra quanto resta após o custo direto, antes das despesas indiretas e dos tributos.</p>
+            <div id="scenario-rows"></div>
+            <form id="scenario-form" class="review-fields">
+              <label>Desconto da versão (%)<input required name="discount" id="scenario-discount" type="number" value="0" min="0" max="100" step="any"></label>
+              <label>Nome da versão<input required name="versionName" placeholder="Ex.: Proposta enviada em 09/12"></label>
+              <button id="archive-version" class="primary-button">Registrar versão enviada</button>
+            </form>
+            <div id="version-rows"></div>
+          </article>
+        </section>
         <section class="modules-grid page-section" data-page="relatorios" hidden>
           <article class="panel" id="relatorios">
             <div class="panel-header">
@@ -1127,6 +1167,24 @@
         </div>
       </div>
     </section>
+    <dialog id="price-item-dialog" class="review-dialog"><form id="price-item-form"><h2>Precificar item da proposta</h2>
+    <label>Item com unidade compatível<select id="price-item-select" required></select></label>
+    <p>O custo da composição será usado como preço sem BDI. O código e a quantidade do edital serão preservados.</p>
+    <div class="review-actions"><button type="button" class="ghost-button" data-close-review>Cancelar</button><button class="primary-button">Aplicar custo</button></div></form></dialog>
+    <dialog id="requirement-dialog" class="review-dialog">
+      <form id="requirement-form"><h2>Exigência do edital</h2>
+        <div class="review-fields">
+          <label>Serviço ou exigência<input required name="name"></label>
+          <label>Página ou item do edital<input required name="page"></label>
+          <label>Quantidade exigida<input required name="quantity" type="number" min="0.000001" step="any"></label>
+          <label>Unidade<input required id="req-unit" name="unit" placeholder="m"></label>
+        </div><fieldset><legend>Atestados aplicáveis</legend><div id="certificate-options"></div></fieldset>
+        <div class="review-actions"><button class="ghost-button" type="button" data-close-review>Cancelar</button><button class="primary-button">Salvar exigência</button></div>
+      </form>
+    </dialog>
+    <dialog id="version-dialog" class="review-dialog"><header class="panel-header"><h2 id="version-title"></h2><button class="ghost-button" type="button" data-close-review>Fechar</button></header>
+      <div id="version-content"></div><button class="primary-button" type="button" id="print-version">Imprimir esta versão</button>
+    </dialog>
     <div class="import-overlay" id="budget-import-modal" role="dialog" aria-modal="true" aria-labelledby="budget-import-title" hidden>
       <div class="import-dialog">
         <div class="import-header">
@@ -1146,6 +1204,12 @@
           <button class="ghost-button" id="choose-budget-import-file" type="button">Escolher arquivo</button>
         </div>
 
+        <p><a href="/demo/rede-coletora.xlsx" download>Baixar planilha de exemplo</a></p>
+        <label class="review-check" id="start-reference-field" hidden><input id="start-reference" type="checkbox"> Iniciar uma proposta vazia com os serviços do edital, sem preços ofertados</label>
+        <label id="reference-basis-field" hidden>Preço unitário da referência<select id="reference-basis"><option value="without">Sem BDI</option><option value="with">Com BDI</option></select></label>
+        <label id="import-sheet-field" hidden>Aba do Excel
+          <select id="import-sheet"></select>
+        </label>
         <span class="import-message" id="budget-import-message" hidden></span>
 
         <div class="import-mapping" id="budget-import-mapping" hidden>
@@ -1218,6 +1282,9 @@
       </div>
     </div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
-    <script src="app.js?v=49"></script>
+    <script src="/api/config-publico"></script>
+    <script src="/events.js"></script>
+    <script src="revisao.js?v=1"></script>
+    <script src="app.js?v=51"></script>
   </body>
 </html>
